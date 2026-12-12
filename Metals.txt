@@ -1,0 +1,12 @@
+Fe
+FeO
+Fe3O4
+Fe2O3
+Ni
+NiO
+Co
+CoO
+Ti
+TiO2
+Cu
+Cu2O
