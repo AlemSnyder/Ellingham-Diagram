@@ -2,12 +2,12 @@
 
 """Plot Ellingham-style standard Gibbs energy lines from Shomate data.
 
-Each line is the oxidation reaction (reduced -> oxidized) per mole of O2, so
-the more negative a line is, the more stable the oxide.
+Each line is an oxidation reaction (reduced + O2 -> oxidized) per mole of O2,
+so the lower a line sits, the more stable the oxide.
 
 Usage:
-    ./PlotEllingham-Diagram.py                       # FeO <-> Fe
-    ./PlotEllingham-Diagram.py FeO:Fe Fe2O3:FeO      # label pairs, oxide first
+    ./PlotEllingham-Diagram.py                    # FeO:Fe
+    ./PlotEllingham-Diagram.py FeO:Fe Fe2O3:FeO   # LABEL:LABEL pairs, any order
     ./PlotEllingham-Diagram.py --output ellingham.png
 """
 
@@ -16,12 +16,7 @@ import argparse
 import matplotlib.pyplot as plt
 import numpy as np
 
-from EquationsOfState import (
-    SpeciesData,
-    calculate_redox_gibbs,
-    load_species,
-    shomate_enthalpy_entropy,
-)
+from EquationsOfState import SpeciesData, calculate_redox_gibbs, load_species
 
 
 def temperature_limits(*species: SpeciesData) -> tuple[float, float]:
@@ -36,28 +31,33 @@ def oxidation_gibbs_per_o2(
     compound_b: SpeciesData,
     oxygen: SpeciesData,
     temperatures: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return temperatures and oxidation dG (kJ per mol O2) where data exist."""
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Return temperatures, oxidation dG (kJ per mol O2) and whether a is the oxide.
+
+    Temperatures outside any species' Shomate range are skipped.
+    """
     kept_temperatures = []
     delta_g = []
+    a_is_oxidized = False
     for temperature in temperatures:
         try:
             reaction, gibbs = calculate_redox_gibbs(
                 compound_a, compound_b, oxygen, float(temperature)
             )
         except ValueError:
-            continue  # outside the Shomate range of at least one species
+            continue
 
-        # calculate_redox_gibbs goes from compound_a to compound_b, so orient
-        # every line as oxidation and normalise to one mole of O2.
-        if "O2" in reaction.products:
+        # calculate_redox_gibbs goes from compound_a to compound_b. Orient the
+        # result as oxidation and normalise to one mole of O2.
+        a_is_oxidized = "O2" in reaction.products
+        if a_is_oxidized:
             oxygen_moles = float(reaction.products["O2"])
             gibbs = -gibbs
         else:
             oxygen_moles = float(reaction.reactants["O2"])
         kept_temperatures.append(temperature)
         delta_g.append(gibbs / oxygen_moles)
-    return np.array(kept_temperatures), np.array(delta_g)
+    return np.array(kept_temperatures), np.array(delta_g), a_is_oxidized
 
 
 def parse_pair(text: str) -> tuple[str, str]:
@@ -73,7 +73,6 @@ def main() -> None:
         "pairs",
         nargs="*",
         type=parse_pair,
-        default=[("FeO", "Fe")],
         help="LABEL:LABEL pairs of species from data/*.json (default: FeO:Fe)",
     )
     parser.add_argument("--phase", default="solid", help="phase of the condensed species")
@@ -82,10 +81,11 @@ def main() -> None:
     parser.add_argument("--output", help="save the figure here instead of showing it")
     args = parser.parse_args()
 
+    pairs = args.pairs or [("FeO", "Fe")]
     oxygen = load_species("O2", "gas")
     fig, ax = plt.subplots(figsize=(8, 6))
 
-    for label_a, label_b in args.pairs:
+    for label_a, label_b in pairs:
         compound_a = load_species(label_a, args.phase)
         compound_b = load_species(label_b, args.phase)
         t_low, t_high = temperature_limits(compound_a, compound_b, oxygen)
@@ -96,13 +96,10 @@ def main() -> None:
         if t_low >= t_high:
             parser.error(f"No overlapping temperature range for {label_a}:{label_b}")
 
-        temperatures, delta_g = oxidation_gibbs_per_o2(
+        temperatures, delta_g, a_is_oxidized = oxidation_gibbs_per_o2(
             compound_a, compound_b, oxygen, np.linspace(t_low, t_high, 400)
         )
-        # Orient from the more reduced to the more oxidized species.
-        reduced, oxidized = label_a, label_b
-        if "O2" in calculate_redox_gibbs(compound_a, compound_b, oxygen, t_low)[0].products:
-            reduced, oxidized = label_b, label_a
+        reduced, oxidized = (label_b, label_a) if a_is_oxidized else (label_a, label_b)
         ax.plot(temperatures, delta_g, label=f"{reduced} + O$_2$ → {oxidized}")
 
     ax.set_xlabel("Temperature (K)")
